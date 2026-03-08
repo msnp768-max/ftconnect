@@ -1,0 +1,1098 @@
+import { useState, useEffect, useRef, useCallback, useMemo } from "react";
+
+// ─── Constants ────────────────────────────────────────────────────────────────
+const DOMAIN = "ftstudent.org";
+const OWNER_EMAIL = "mprater@ftstudent.org";
+const isOwner = (u) => u?.email?.trim().toLowerCase() === OWNER_EMAIL;
+const COLORS  = ["#FF6B6B","#FFA552","#FFD166","#06D6A0","#118AB2","#9B5DE5","#F15BB5","#00BBF9"];
+const GRADES  = ["7th Grade","8th Grade","9th Grade","10th Grade","11th Grade","12th Grade"];
+const SUBJECTS= ["Math","Science","History","English","Biology","Chemistry","Physics","Geography","Art","Computer Science"];
+const QUICK_P = ["Explain the quadratic formula","How does photosynthesis work?","What caused World War I?","Help me understand Shakespeare","Explain Newton's laws of motion","How do I write a thesis statement?"];
+const REACTIONS=["❤️","😂","😮","👏","🔥","💯"];
+const THEMES  = {
+  ocean:   {name:"Ocean",   a:"#118AB2",a2:"#06D6A0",bg:"#070e1a",card:"#0d1a2b",bdr:"#0f1d2c",side:"#0a1420"},
+  violet:  {name:"Violet",  a:"#9B5DE5",a2:"#F15BB5",bg:"#0e0718",card:"#160d24",bdr:"#1f1030",side:"#110920"},
+  sunset:  {name:"Sunset",  a:"#FF6B6B",a2:"#FFA552",bg:"#120a07",card:"#1e0f0a",bdr:"#2a150e",side:"#160c08"},
+  forest:  {name:"Forest",  a:"#06D6A0",a2:"#FFD166",bg:"#071209",card:"#0d1e10",bdr:"#0f2612",side:"#091508"},
+  midnight:{name:"Midnight",a:"#00BBF9",a2:"#9B5DE5",bg:"#06060f",card:"#0d0d1e",bdr:"#111128",side:"#080816"},
+};
+let nid = 0;
+const ck = (a,b) => [a,b].sort((x,y)=>x-y).join("-");
+const ini = (n) => (n||"?").split(" ").map(w=>w[0]).join("").toUpperCase().slice(0,2);
+const uc  = (id) => COLORS[(id||0) % COLORS.length];
+const isValid = (e) => e.trim().toLowerCase().endsWith("@"+DOMAIN);
+const fmtTime = (ts) => {
+  const d=new Date(ts), diff=(Date.now()-ts)/1000;
+  if(diff<60) return "just now";
+  if(diff<3600) return Math.floor(diff/60)+"m ago";
+  if(diff<86400) return String(d.getHours()).padStart(2,"0")+":"+String(d.getMinutes()).padStart(2,"0");
+  return d.toLocaleDateString();
+};
+
+// ─── Storage ──────────────────────────────────────────────────────────────────
+const DB = {
+  get: async (k) => {
+    try {
+      if(window.storage){ const r=await window.storage.get(k); return r?JSON.parse(r.value):null; }
+      const v=localStorage.getItem(k); return v?JSON.parse(v):null;
+    } catch(e){ return null; }
+  },
+  set: async (k,v) => {
+    try {
+      const s=JSON.stringify(v);
+      if(window.storage) await window.storage.set(k,s);
+      localStorage.setItem(k,s);
+    } catch(e){}
+  },
+};
+
+// ─── Root ─────────────────────────────────────────────────────────────────────
+export default function App() {
+  const [ready,   setReady]   = useState(false);
+  const [screen,  setScreen]  = useState("splash");
+  const [authMode,setAuthMode]= useState("login");
+  const [me,      setMe]      = useState(null);
+  const [notifs,  setNotifs]  = useState([]);
+  const [users,   setUsers]   = useState([]);
+  const [polls,   setPolls]   = useState([]);
+  const [convs,   setConvs]   = useState({});
+  const [friends, setFriends] = useState({});
+  const [reqs,    setReqs]    = useState({});
+  const [groups,  setGroups]  = useState([]);
+  const [blocked, setBlocked] = useState([]);
+
+  // Load persisted data on mount
+  useEffect(() => {
+    (async () => {
+      const u  = await DB.get("ftc:users")   || [];
+      const p  = await DB.get("ftc:polls")   || [];
+      const c  = await DB.get("ftc:convs")   || {};
+      const f  = await DB.get("ftc:friends") || {};
+      const r  = await DB.get("ftc:reqs")    || {};
+      const g  = await DB.get("ftc:groups")  || [];
+      const bl = await DB.get("ftc:blocked") || {};
+      const s  = await DB.get("ftc:session");
+      setUsers(u); setPolls(p); setConvs(c); setFriends(f); setReqs(r); setGroups(g);
+      if(s && s.id) {
+        const found = u.find(x => x.id === s.id);
+        if(found) { setMe(found); setBlocked(bl[found.id]||[]); setScreen("app"); setReady(true); return; }
+      }
+      setReady(true);
+      setTimeout(() => setScreen("auth"), 2000);
+    })();
+  }, []);
+
+  const toast = useCallback((msg, type="info") => {
+    const id = ++nid;
+    setNotifs(n => [...n, {id, msg, type}]);
+    setTimeout(() => setNotifs(n => n.filter(x => x.id !== id)), 3500);
+  }, []);
+
+  // ── Auth ──────────────────────────────────────────────────────────────────
+  const doAuth = useCallback(({email, password, name, grade, bio, mode}) => {
+    const clean = email.trim().toLowerCase();
+    if(!isValid(clean)) { toast("❌ Only @ftstudent.org emails allowed!", "error"); return; }
+    if(mode === "signup") {
+      if(users.find(u => u.email === clean)) { toast("Account exists — sign in instead.", "error"); return; }
+      if(!password || password.length < 6) { toast("Password must be at least 6 characters.", "error"); return; }
+      const nu = {id: Date.now(), name: name.trim(), email: clean, bio: bio.trim() || "FT Student", grade, theme: "ocean", pwd: password};
+      const u2 = [...users, nu];
+      const f2 = {...friends, [nu.id]: []};
+      const r2 = {...reqs,    [nu.id]: []};
+      setUsers(u2); setFriends(f2); setReqs(r2); setBlocked([]);
+      DB.set("ftc:users", u2); DB.set("ftc:friends", f2); DB.set("ftc:reqs", r2); DB.set("ftc:session", {id: nu.id});
+      setMe(nu); toast(clean===OWNER_EMAIL ? "👑 Welcome, Mason! You're the owner of FT Connect." : "🎉 Welcome, "+nu.name.split(" ")[0]+"!", "success");
+    } else {
+      const found = users.find(u => u.email === clean);
+      if(!found) { toast("No account found. Sign up first.", "error"); return; }
+      if(found.pwd && found.pwd !== password) { toast("Incorrect password.", "error"); return; }
+      DB.set("ftc:session", {id: found.id});
+      DB.get("ftc:blocked").then(bl => setBlocked((bl||{})[found.id]||[]));
+      setMe(found); toast(found.email===OWNER_EMAIL ? "👑 Welcome back, Mason!" : "👋 Welcome back, "+found.name.split(" ")[0]+"!", "success");
+    }
+    setScreen("app");
+  }, [users, friends, reqs, toast]);
+
+  const doLogout = useCallback(() => { DB.set("ftc:session", null); setMe(null); setScreen("auth"); toast("Signed out.", "info"); }, [toast]);
+
+  // ── Actions ───────────────────────────────────────────────────────────────
+  const sendDM = useCallback((toId, text) => {
+    if(!text.trim()) return;
+    const key = ck(me.id, toId);
+    const next = {...convs, [key]: [...(convs[key]||[]), {from: me.id, text: text.trim(), ts: Date.now()}]};
+    setConvs(next); DB.set("ftc:convs", next);
+  }, [me, convs]);
+
+  const sendFriendReq = useCallback((toId) => {
+    if((reqs[toId]||[]).includes(me.id)) return;
+    const next = {...reqs, [toId]: [...(reqs[toId]||[]), me.id]};
+    setReqs(next); DB.set("ftc:reqs", next); toast("Friend request sent! 🤝", "success");
+  }, [me, reqs, toast]);
+
+  const acceptReq = useCallback((fromId) => {
+    const nf = {...friends, [me.id]: [...(friends[me.id]||[]), fromId], [fromId]: [...(friends[fromId]||[]), me.id]};
+    const nr = {...reqs,    [me.id]: (reqs[me.id]||[]).filter(x => x !== fromId)};
+    setFriends(nf); setReqs(nr); DB.set("ftc:friends", nf); DB.set("ftc:reqs", nr);
+    const who = users.find(u => u.id === fromId);
+    toast("You and "+(who?.name.split(" ")[0]||"?")+" are now friends! 🎊", "success");
+  }, [me, friends, reqs, users, toast]);
+
+  const declineReq = useCallback((fromId) => {
+    const nr = {...reqs, [me.id]: (reqs[me.id]||[]).filter(x => x !== fromId)};
+    setReqs(nr); DB.set("ftc:reqs", nr);
+  }, [me, reqs]);
+
+  const castVote = useCallback((pollId, idx) => {
+    const next = polls.map(p => p.id!==pollId ? p : {...p, votes: {...p.votes, [me.id]: idx}});
+    setPolls(next); DB.set("ftc:polls", next); toast("Vote recorded! 🗳️", "success");
+  }, [me, polls, toast]);
+
+  const addReaction = useCallback((pollId, emoji) => {
+    const next = polls.map(p => {
+      if(p.id !== pollId) return p;
+      const rx = {...(p.reactions||{})};
+      rx[emoji] = rx[emoji]||[];
+      rx[emoji] = rx[emoji].includes(me.id) ? rx[emoji].filter(x=>x!==me.id) : [...rx[emoji], me.id];
+      if(rx[emoji].length===0) delete rx[emoji];
+      return {...p, reactions: rx};
+    });
+    setPolls(next); DB.set("ftc:polls", next);
+  }, [me, polls]);
+
+  const createPoll = useCallback((question, options) => {
+    const next = [{id: Date.now(), authorId: me.id, question, options, votes: {}, reactions: {}, ts: Date.now()}, ...polls];
+    setPolls(next); DB.set("ftc:polls", next); toast("Poll created! 🗳️", "success");
+  }, [me, polls, toast]);
+
+  const updateProfile = useCallback((fields) => {
+    const updated = {...me, ...fields};
+    const nu = users.map(u => u.id===me.id ? updated : u);
+    setUsers(nu); setMe(updated); DB.set("ftc:users", nu); DB.set("ftc:session", {id: updated.id});
+    toast("Profile updated ✓", "success");
+  }, [me, users, toast]);
+
+  const createGroup = useCallback((name, memberIds) => {
+    const g = {id: Date.now(), name: name.trim(), members: [me.id, ...memberIds], messages: [], createdBy: me.id, ts: Date.now()};
+    const next = [...groups, g]; setGroups(next); DB.set("ftc:groups", next); toast("Group created! 🎉", "success");
+  }, [me, groups, toast]);
+
+  const sendGroupMsg = useCallback((gid, text) => {
+    if(!text.trim()) return;
+    const next = groups.map(g => g.id!==gid ? g : {...g, messages:[...g.messages,{from:me.id,text:text.trim(),ts:Date.now()}]});
+    setGroups(next); DB.set("ftc:groups", next);
+  }, [me, groups]);
+
+  const blockUser = useCallback((uid) => {
+    const next = [...blocked, uid]; setBlocked(next);
+    DB.get("ftc:blocked").then(bl => { const nb={...(bl||{}),[me.id]:next}; DB.set("ftc:blocked",nb); });
+    toast("User blocked.", "info");
+  }, [me, blocked, toast]);
+
+  const unblockUser = useCallback((uid) => {
+    const next = blocked.filter(x=>x!==uid); setBlocked(next);
+    DB.get("ftc:blocked").then(bl => { const nb={...(bl||{}),[me.id]:next}; DB.set("ftc:blocked",nb); });
+    toast("User unblocked.", "info");
+  }, [me, blocked, toast]);
+
+  const reportUser = useCallback((uid) => {
+    const who = users.find(u=>u.id===uid);
+    toast("Report submitted for "+(who?.name||"user")+". Thank you.", "success");
+  }, [users, toast]);
+
+  // These must be before any conditional returns — Rules of Hooks
+  const myFriends = useMemo(() => (me ? friends[me.id]||[] : []), [friends, me]);
+  const myReqs    = useMemo(() => (me ? reqs[me.id]||[]    : []), [reqs,    me]);
+  const theme     = useMemo(() => THEMES[(me?.theme)||"ocean"],   [me]);
+
+  // ── Render ────────────────────────────────────────────────────────────────
+  if(!ready || screen==="splash") return <Splash />;
+  if(screen==="auth") return <Auth mode={authMode} setMode={setAuthMode} onAuth={doAuth} notifs={notifs} />;
+
+  return (
+    <Main
+      me={me} users={users} polls={polls} convs={convs}
+      friends={myFriends} reqs={myReqs} allReqs={reqs}
+      groups={groups} blocked={blocked} theme={theme}
+      sendDM={sendDM} sendFriendReq={sendFriendReq}
+      acceptReq={acceptReq} declineReq={declineReq}
+      castVote={castVote} addReaction={addReaction} createPoll={createPoll}
+      updateProfile={updateProfile} onLogout={doLogout}
+      createGroup={createGroup} sendGroupMsg={sendGroupMsg}
+      blockUser={blockUser} unblockUser={unblockUser} reportUser={reportUser}
+      notifs={notifs}
+    />
+  );
+}
+
+// ─── Splash ───────────────────────────────────────────────────────────────────
+function Splash() {
+  return (
+    <div style={{background:"#070e1a",height:"100vh",display:"flex",alignItems:"center",justifyContent:"center",position:"relative",overflow:"hidden"}}>
+      <div style={{position:"absolute",width:440,height:440,borderRadius:"50%",background:"radial-gradient(circle,#118AB244,transparent 70%)",top:"50%",left:"50%",transform:"translate(-50%,-50%)"}}/>
+      <div style={{textAlign:"center",position:"relative",zIndex:1}}>
+        <div style={{fontSize:56,fontWeight:800,background:"linear-gradient(135deg,#6ee7f7,#118AB2)",WebkitBackgroundClip:"text",WebkitTextFillColor:"transparent",display:"flex",alignItems:"center",justifyContent:"center",gap:8}}>
+          <span>FT</span>
+          <span style={{WebkitTextFillColor:"#FFD166",filter:"drop-shadow(0 0 16px #FFD16688)"}}>⚡</span>
+          <span>Connect</span>
+        </div>
+        <div style={{color:"#1a3a4a",fontSize:11,marginTop:8,letterSpacing:"2px"}}>ftstudent.org</div>
+        <div style={{width:140,height:2,background:"#111f30",borderRadius:2,margin:"28px auto 0",overflow:"hidden"}}>
+          <div style={{height:"100%",background:"linear-gradient(90deg,#118AB2,#6ee7f7)",animation:"barFill 2s ease forwards"}}/>
+        </div>
+      </div>
+      <CSS />
+    </div>
+  );
+}
+
+// ─── Auth ─────────────────────────────────────────────────────────────────────
+function Auth({mode, setMode, onAuth, notifs}) {
+  const [email,   setEmail]   = useState("");
+  const [pwd,     setPwd]     = useState("");
+  const [name,    setName]    = useState("");
+  const [grade,   setGrade]   = useState("");
+  const [bio,     setBio]     = useState("");
+  const [agreed,  setAgreed]  = useState(false);
+  const [shake,   setShake]   = useState(false);
+
+  const submit = () => {
+    if(!email || !pwd || (mode==="signup" && (!name || !grade || !agreed))) {
+      setShake(true); setTimeout(()=>setShake(false), 600); return;
+    }
+    onAuth({email, password: pwd, name, grade, bio, mode});
+  };
+
+  return (
+    <div style={{background:"#070e1a",minHeight:"100vh",display:"flex",alignItems:"center",justifyContent:"center",padding:16}}>
+      <Toasts notifs={notifs} accent="#118AB2" />
+      <div style={{background:"#0d1a2b",border:"1px solid #1a2e42",borderRadius:20,padding:"36px 32px",width:"100%",maxWidth:420,boxShadow:"0 28px 72px rgba(0,0,0,.6)",animation:shake?"shake .5s":"slideUp .4s ease both"}}>
+        <div style={{fontSize:24,fontWeight:800,color:"#e8f4fd",marginBottom:4,display:"flex",alignItems:"center",gap:6}}>
+          <span style={{background:"linear-gradient(135deg,#6ee7f7,#118AB2)",WebkitBackgroundClip:"text",WebkitTextFillColor:"transparent"}}>FT</span>
+          <span style={{filter:"drop-shadow(0 0 8px #FFD16699)"}}>⚡</span>
+          Connect
+        </div>
+        <p style={{color:"#2a4a5a",fontSize:13,marginBottom:24}}>Your school, your voice.</p>
+
+        <div style={{display:"flex",gap:4,marginBottom:20,background:"#091422",borderRadius:10,padding:4}}>
+          {["login","signup"].map(m => (
+            <button key={m} style={{flex:1,padding:"8px 0",borderRadius:8,border:"none",background:mode===m?"#118AB2":"transparent",color:mode===m?"#fff":"#2a4a5a",fontFamily:"inherit",fontSize:13,cursor:"pointer"}} onClick={()=>setMode(m)}>
+              {m==="login"?"Sign In":"Sign Up"}
+            </button>
+          ))}
+        </div>
+
+        {mode==="signup" && <>
+          <input style={inp} placeholder="Full Name" value={name} onChange={e=>setName(e.target.value)} />
+          <textarea
+            style={{...inp, resize:"none", height:80, lineHeight:1.6, fontFamily:"inherit"}}
+            placeholder="Bio — tell people a little about yourself (optional)"
+            value={bio}
+            onChange={e=>setBio(e.target.value)}
+            maxLength={350}
+          />
+          {bio.length > 0 && <p style={{color:"#3a5a6a",fontSize:11,marginTop:-8,marginBottom:8,textAlign:"right"}}>{bio.length}/350</p>}
+          <div style={{display:"flex",gap:6,flexWrap:"wrap",marginBottom:8}}>
+            {GRADES.map(g => (
+              <button key={g} style={{flex:"1 1 calc(33% - 6px)",padding:"9px 4px",borderRadius:10,border:"1px solid "+(grade===g?"#118AB2":"#1a2e42"),background:grade===g?"#118AB2":"#091422",color:grade===g?"#fff":"#3a5a6a",fontFamily:"inherit",fontSize:12,cursor:"pointer",fontWeight:600,textAlign:"center"}} onClick={()=>setGrade(g)}>{g}</button>
+            ))}
+          </div>
+          {!grade && <p style={{color:"#FF6B6B",fontSize:11,marginBottom:8}}>Select your grade to continue</p>}
+        </>}
+
+        <input style={{...inp,marginTop:mode==="signup"?6:0}} placeholder="Email (@ftstudent.org)" value={email} onChange={e=>setEmail(e.target.value)} type="email" />
+        <input style={inp} placeholder="Password" value={pwd} onChange={e=>setPwd(e.target.value)} type="password" onKeyDown={e=>e.key==="Enter"&&submit()} />
+
+        {mode==="signup" && <TermsBox agreed={agreed} setAgreed={setAgreed} />}
+
+        <button style={{width:"100%",padding:"12px 0",background:"linear-gradient(135deg,#118AB2,#06D6A0)",border:"none",borderRadius:10,color:"#fff",fontWeight:700,fontFamily:"inherit",fontSize:15,cursor:"pointer",opacity:(mode==="signup"&&!agreed)?.5:1}} onClick={submit}>
+          {mode==="login"?"Sign In →":"Create Account →"}
+        </button>
+        <p style={{color:"#1a3a4a",fontSize:11,textAlign:"center",marginTop:16,lineHeight:1.6}}>🔒 Exclusively for <strong>@ftstudent.org</strong> members.</p>
+      </div>
+      <CSS />
+    </div>
+  );
+}
+
+const inp = {width:"100%",background:"#091422",border:"1px solid #1a2e42",borderRadius:10,color:"#e8f4fd",padding:"11px 14px",fontSize:14,fontFamily:"inherit",marginBottom:10};
+
+// ─── Main Shell ───────────────────────────────────────────────────────────────
+function Main({me,users,polls,convs,friends,reqs,allReqs,groups,blocked,theme:T,
+  sendDM,sendFriendReq,acceptReq,declineReq,castVote,addReaction,createPoll,
+  updateProfile,onLogout,createGroup,sendGroupMsg,blockUser,unblockUser,reportUser,notifs}) {
+
+  const [tab,     setTab]     = useState("feed");
+  const [activeC, setActiveC] = useState(null); // {type:"dm"|"group", id}
+
+  const navItems = [
+    {id:"feed",     icon:"🏠", label:"Feed"},
+    {id:"messages", icon:"💬", label:"Messages"},
+    {id:"groups",   icon:"👥", label:"Groups"},
+    {id:"polls",    icon:"🗳️", label:"Polls"},
+    {id:"discover", icon:"🔍", label:"Discover", badge: reqs.length},
+    {id:"studybot", icon:"🤖", label:"Study AI"},
+    {id:"profile",  icon:"👤", label:"Profile"},
+  ];
+
+  return (
+    <div style={{display:"flex",height:"100vh",background:T.bg,overflow:"hidden"}}>
+      <Toasts notifs={notifs} accent={T.a} />
+
+      {/* Sidebar */}
+      <aside style={{width:215,background:T.side,borderRight:"1px solid "+T.bdr,display:"flex",flexDirection:"column",padding:"18px 10px",flexShrink:0}}>
+        <div style={{fontSize:17,fontWeight:800,color:"#e8f4fd",padding:"4px 10px 16px",display:"flex",alignItems:"center",gap:4}}>
+          <span style={{background:"linear-gradient(135deg,#6ee7f7,"+T.a+")",WebkitBackgroundClip:"text",WebkitTextFillColor:"transparent"}}>FT</span>
+          <span style={{filter:"drop-shadow(0 0 5px #FFD16677)"}}>⚡</span>
+          Connect
+        </div>
+        <div style={{display:"flex",gap:10,alignItems:"center",padding:"10px 8px 18px",borderBottom:"1px solid "+T.bdr,marginBottom:10}}>
+          <Av user={me} size={40} />
+          <div style={{minWidth:0}}>
+            <div style={{display:"flex",alignItems:"center",gap:5}}>
+              <div style={{color:"#e8f4fd",fontWeight:600,fontSize:13,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{me.name.split(" ")[0]}</div>
+              {isOwner(me) && <span style={{fontSize:11,background:"linear-gradient(135deg,#FFD166,#FFA552)",WebkitBackgroundClip:"text",WebkitTextFillColor:"transparent",fontWeight:800}} title="Site Owner">👑</span>}
+            </div>
+            <div style={{color:T.a2,fontSize:10,marginTop:2}}>{isOwner(me)?"⚡ Owner":"● "+( me.grade||"Online")}</div>
+          </div>
+        </div>
+        <nav style={{flex:1,display:"flex",flexDirection:"column",gap:2}}>
+          {navItems.map(({id,icon,label,badge}) => (
+            <button key={id} className="nav-btn" style={{display:"flex",alignItems:"center",gap:10,padding:"10px 12px",borderRadius:10,border:"none",background:tab===id?T.card:"transparent",color:tab===id?T.a:"#2a4a5a",fontFamily:"inherit",fontSize:13,cursor:"pointer",textAlign:"left",position:"relative"}} onClick={()=>{setTab(id);setActiveC(null);}}>
+              <span style={{fontSize:15,width:20,textAlign:"center"}}>{icon}</span>
+              <span>{label}</span>
+              {badge>0 && <span style={{marginLeft:"auto",background:T.a,color:"#fff",fontSize:10,fontWeight:700,padding:"2px 6px",borderRadius:10}}>{badge}</span>}
+            </button>
+          ))}
+        </nav>
+        <button style={{padding:"9px 12px",borderRadius:10,border:"1px solid "+T.bdr,background:"transparent",color:"#2a4a5a",fontFamily:"inherit",fontSize:12,cursor:"pointer",marginTop:8,marginBottom:4}} onClick={onLogout}>Sign Out</button>
+        <div style={{color:T.bdr,fontSize:10,padding:"6px 10px"}}>@ftstudent.org</div>
+      </aside>
+
+      {/* Main */}
+      <main style={{flex:1,overflow:"auto"}}>
+        {tab==="feed" && <Feed me={me} users={users} friends={friends} polls={polls} blocked={blocked} castVote={castVote} addReaction={addReaction} T={T} />}
+        {tab==="messages" && (activeC?.type==="dm"
+          ? <DMChat me={me} users={users} friendId={activeC.id} convs={convs} sendDM={sendDM} onBack={()=>setActiveC(null)} blockUser={blockUser} reportUser={reportUser} blocked={blocked} T={T} />
+          : <DMList me={me} users={users} friends={friends} convs={convs} onOpen={id=>setActiveC({type:"dm",id})} blocked={blocked} T={T} />
+        )}
+        {tab==="groups" && (activeC?.type==="group"
+          ? <GroupChat me={me} users={users} group={groups.find(g=>g.id===activeC.id)} sendGroupMsg={sendGroupMsg} onBack={()=>setActiveC(null)} T={T} />
+          : <GroupList me={me} users={users} friends={friends} groups={groups} createGroup={createGroup} onOpen={id=>setActiveC({type:"group",id})} T={T} />
+        )}
+        {tab==="polls"    && <PollsTab me={me} users={users} polls={polls} castVote={castVote} addReaction={addReaction} createPoll={createPoll} T={T} />}
+        {tab==="discover" && <Discover me={me} users={users} friends={friends} reqs={reqs} allReqs={allReqs} blocked={blocked} sendFriendReq={sendFriendReq} acceptReq={acceptReq} declineReq={declineReq} blockUser={blockUser} unblockUser={unblockUser} reportUser={reportUser} T={T} />}
+        {tab==="studybot" && <StudyBot me={me} T={T} />}
+        {tab==="profile"  && <Profile me={me} users={users} friends={friends} polls={polls} updateProfile={updateProfile} T={T} />}
+      </main>
+      <CSS />
+    </div>
+  );
+}
+
+// ─── Feed ─────────────────────────────────────────────────────────────────────
+function Feed({me,users,friends,polls,blocked,castVote,addReaction,T}) {
+  const visible = useMemo(() =>
+    polls.filter(p => (p.authorId===me.id || friends.includes(p.authorId)) && !blocked.includes(p.authorId)),
+    [polls, me.id, friends, blocked]
+  );
+  return (
+    <div className="tab-content" style={pg}>
+      <h1 style={ttl}>Your Feed</h1>
+      <p style={sub}>Polls from you and your friends</p>
+      <div style={{marginTop:20}}>
+        {visible.length===0 ? <Empty icon="🌟" text="Your feed is empty. Add friends or create a poll!" />
+          : visible.map(p => <PollCard key={p.id} poll={p} me={me} users={users} castVote={castVote} addReaction={addReaction} T={T} />)}
+      </div>
+    </div>
+  );
+}
+
+// ─── DM List ──────────────────────────────────────────────────────────────────
+function DMList({me,users,friends,convs,onOpen,blocked,T}) {
+  const list = useMemo(() => friends.filter(id => !blocked.includes(id)), [friends, blocked]);
+  return (
+    <div className="tab-content" style={pg}>
+      <h1 style={ttl}>Messages</h1><p style={sub}>Chat with your friends</p>
+      <div style={{marginTop:20}}>
+        {list.length===0 ? <Empty icon="💬" text="Add friends to start messaging!" /> : list.map(fid => {
+          const f = users.find(u=>u.id===fid); if(!f) return null;
+          const msgs = convs[ck(me.id,fid)]||[];
+          const last = msgs[msgs.length-1];
+          return (
+            <button key={fid} className="conv-item" style={{display:"flex",gap:12,alignItems:"center",padding:"13px 16px",background:T.card,border:"1px solid "+T.bdr,borderRadius:14,marginBottom:8,cursor:"pointer",textAlign:"left",width:"100%"}} onClick={()=>onOpen(fid)}>
+              <Av user={f} size={48} />
+              <div style={{flex:1,minWidth:0}}>
+                <div style={{color:"#e8f4fd",fontWeight:600,fontSize:14,marginBottom:2}}>{f.name}</div>
+                <div style={{color:"#2a4a5a",fontSize:12,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{last?(last.from===me.id?"You: ":"")+last.text:"Say hello!"}</div>
+              </div>
+              {last && <div style={{color:"#1a2a3a",fontSize:11,whiteSpace:"nowrap"}}>{fmtTime(last.ts)}</div>}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+// ─── DM Chat ──────────────────────────────────────────────────────────────────
+function DMChat({me,users,friendId,convs,sendDM,onBack,blockUser,reportUser,blocked,T}) {
+  const [input,setInput] = useState("");
+  const [menu, setMenu]  = useState(false);
+  const ref = useRef(null);
+  const friend = users.find(u=>u.id===friendId);
+  const msgs = convs[ck(me.id,friendId)]||[];
+  const isBlocked = blocked.includes(friendId);
+  useEffect(()=>{ ref.current?.scrollIntoView({behavior:"smooth"}); },[msgs.length]);
+  const send = () => { if(!input.trim()||isBlocked) return; sendDM(friendId,input.trim()); setInput(""); };
+
+  return (
+    <div style={{display:"flex",flexDirection:"column",height:"100vh",background:T.bg}}>
+      <div style={{display:"flex",alignItems:"center",gap:12,padding:"15px 24px",background:T.side,borderBottom:"1px solid "+T.bdr,flexShrink:0}}>
+        <button style={{background:"none",border:"none",color:T.a,cursor:"pointer",fontSize:14,fontFamily:"inherit",marginRight:4}} onClick={onBack}>← Back</button>
+        <Av user={friend} size={36} />
+        <div style={{flex:1}}>
+          <div style={{color:"#e8f4fd",fontWeight:600,fontSize:14}}>{friend?.name}</div>
+          <div style={{color:"#2a4a5a",fontSize:11}}>{friend?.bio} · {friend?.grade}</div>
+        </div>
+        <div style={{position:"relative"}}>
+          <button style={{background:"none",border:"none",fontSize:20,cursor:"pointer",color:T.a,padding:"2px 6px"}} onClick={()=>setMenu(v=>!v)}>⋯</button>
+          {menu && (
+            <div className="dropdown" style={{position:"absolute",top:"calc(100% + 4px)",right:0,background:T.card,border:"1px solid "+T.bdr,borderRadius:10,padding:4,zIndex:200,minWidth:140,boxShadow:"0 12px 40px rgba(0,0,0,.6)"}}>
+              <button style={{display:"block",width:"100%",padding:"8px 12px",border:"none",background:"transparent",color:"#b8c8d8",fontSize:13,fontFamily:"inherit",cursor:"pointer",textAlign:"left",borderRadius:7}} onClick={()=>{reportUser(friendId);setMenu(false);}}>🚨 Report</button>
+              <button style={{display:"block",width:"100%",padding:"8px 12px",border:"none",background:"transparent",color:"#FF6B6B",fontSize:13,fontFamily:"inherit",cursor:"pointer",textAlign:"left",borderRadius:7}} onClick={()=>{blockUser(friendId);setMenu(false);onBack();}}>🚫 Block</button>
+            </div>
+          )}
+        </div>
+      </div>
+      <div style={{flex:1,overflow:"auto",padding:"20px 24px",display:"flex",flexDirection:"column",gap:10}}>
+        {isBlocked && <div style={{textAlign:"center",background:"#FF6B6B18",border:"1px solid #FF6B6B44",borderRadius:10,padding:"12px 16px",color:"#FF6B6B",fontSize:13}}>You have blocked this user.</div>}
+        {msgs.length===0 && !isBlocked && <div style={{textAlign:"center",color:"#1a3a4a",padding:40,fontSize:13}}>No messages yet — say hi! 👋</div>}
+        {msgs.map((m,i) => {
+          const isMe = m.from===me.id;
+          return (
+            <div key={i} style={{display:"flex",gap:8,alignItems:"flex-end",justifyContent:isMe?"flex-end":"flex-start"}}>
+              {!isMe && <Av user={users.find(u=>u.id===m.from)} size={28} />}
+              <div style={{maxWidth:"68%"}}>
+                <div className="bubble" style={{padding:"10px 14px",borderRadius:16,fontSize:14,lineHeight:1.5,wordBreak:"break-word",...(isMe?{background:"linear-gradient(135deg,"+T.a+","+T.a2+")",color:"#fff",borderBottomRightRadius:4}:{background:T.card,color:"#d8e8f8",border:"1px solid "+T.bdr,borderBottomLeftRadius:4})}}>{m.text}</div>
+                <div style={{color:"#1a2a3a",fontSize:10,marginTop:3,paddingInline:4,textAlign:isMe?"right":"left"}}>{fmtTime(m.ts)}</div>
+              </div>
+            </div>
+          );
+        })}
+        <div ref={ref}/>
+      </div>
+      {!isBlocked && (
+        <div style={{display:"flex",gap:8,padding:"14px 24px",background:T.side,borderTop:"1px solid "+T.bdr,flexShrink:0}}>
+          <input style={{flex:1,background:T.card,border:"1px solid "+T.bdr,borderRadius:22,color:"#e8f4fd",padding:"10px 16px",fontSize:14,fontFamily:"inherit"}} placeholder="Type a message…" value={input} onChange={e=>setInput(e.target.value)} onKeyDown={e=>e.key==="Enter"&&send()} />
+          <button className="send-btn" style={{width:40,height:40,borderRadius:"50%",background:"linear-gradient(135deg,"+T.a+","+T.a2+")",border:"none",color:"#fff",fontSize:18,cursor:"pointer",flexShrink:0}} onClick={send}>↑</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ─── Group List ───────────────────────────────────────────────────────────────
+function GroupList({me,users,friends,groups,createGroup,onOpen,T}) {
+  const [show,  setShow]  = useState(false);
+  const [gname, setGname] = useState("");
+  const [sel,   setSel]   = useState([]);
+  const mine = useMemo(() => groups.filter(g=>g.members.includes(me.id)), [groups, me.id]);
+  const toggle = (id) => setSel(s=>s.includes(id)?s.filter(x=>x!==id):[...s,id]);
+  const submit = () => { if(!gname.trim()||sel.length===0) return; createGroup(gname,sel); setGname(""); setSel([]); setShow(false); };
+
+  return (
+    <div className="tab-content" style={pg}>
+      <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",marginBottom:22}}>
+        <div><h1 style={ttl}>Groups</h1><p style={sub}>Chat with multiple friends at once</p></div>
+        <button style={{padding:"10px 18px",background:"linear-gradient(135deg,"+T.a+","+T.a2+")",border:"none",borderRadius:10,color:"#fff",fontWeight:700,fontFamily:"inherit",fontSize:13,cursor:"pointer"}} onClick={()=>setShow(v=>!v)}>{show?"✕ Cancel":"+ New Group"}</button>
+      </div>
+
+      {show && (
+        <div style={{background:T.card,border:"1px solid "+T.a+"44",borderRadius:16,padding:20,marginBottom:20}}>
+          <h3 style={{color:"#e8f4fd",marginBottom:12,fontSize:15}}>New Group</h3>
+          <input style={{...inp,background:T.bg,borderColor:T.bdr}} placeholder="Group name…" value={gname} onChange={e=>setGname(e.target.value)} />
+          <p style={{color:"#4a6a7a",fontSize:12,marginBottom:8}}>Select friends:</p>
+          {friends.length===0 ? <p style={{color:"#3a5a6a",fontSize:13,marginBottom:12}}>Add friends first.</p> : friends.map(fid=>{
+            const f=users.find(u=>u.id===fid); if(!f) return null;
+            const on=sel.includes(fid);
+            return (
+              <button key={fid} style={{display:"flex",alignItems:"center",gap:10,padding:"8px 12px",borderRadius:10,border:"1px solid "+(on?T.a:T.bdr),background:on?T.a+"22":T.bg,cursor:"pointer",textAlign:"left",width:"100%",marginBottom:6}} onClick={()=>toggle(fid)}>
+                <Av user={f} size={32} />
+                <div style={{flex:1}}><div style={{color:"#e8f4fd",fontSize:13,fontWeight:600}}>{f.name}</div><div style={{color:"#3a5a6a",fontSize:11}}>{f.grade}</div></div>
+                {on && <span style={{color:T.a,fontSize:16}}>✓</span>}
+              </button>
+            );
+          })}
+          <button style={{width:"100%",padding:"12px 0",background:"linear-gradient(135deg,"+T.a+","+T.a2+")",border:"none",borderRadius:10,color:"#fff",fontWeight:700,fontFamily:"inherit",fontSize:15,cursor:"pointer",marginTop:8}} onClick={submit}>Create Group →</button>
+        </div>
+      )}
+
+      {mine.length===0 ? <Empty icon="👥" text="No groups yet. Create one!" /> : mine.map(g=>{
+        const last=g.messages[g.messages.length-1];
+        const sender=last?users.find(u=>u.id===last.from):null;
+        return (
+          <button key={g.id} className="conv-item" style={{display:"flex",gap:12,alignItems:"center",padding:"13px 16px",background:T.card,border:"1px solid "+T.bdr,borderRadius:14,marginBottom:8,cursor:"pointer",textAlign:"left",width:"100%"}} onClick={()=>onOpen(g.id)}>
+            <div style={{width:48,height:48,borderRadius:14,background:"linear-gradient(135deg,"+T.a+"33,"+T.a2+"22)",border:"1px solid "+T.bdr,display:"flex",alignItems:"center",justifyContent:"center",fontSize:20,flexShrink:0}}>👥</div>
+            <div style={{flex:1,minWidth:0}}>
+              <div style={{color:"#e8f4fd",fontWeight:600,fontSize:14,marginBottom:2}}>{g.name} <span style={{color:"#3a5a6a",fontSize:11,fontWeight:400}}>{g.members.length} members</span></div>
+              <div style={{color:"#2a4a5a",fontSize:12,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{last?(sender?.name.split(" ")[0]||"?")+": "+last.text:"Start the conversation!"}</div>
+            </div>
+            {last && <div style={{color:"#1a2a3a",fontSize:11,whiteSpace:"nowrap"}}>{fmtTime(last.ts)}</div>}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+// ─── Group Chat ───────────────────────────────────────────────────────────────
+function GroupChat({me,users,group,sendGroupMsg,onBack,T}) {
+  const [input,setInput] = useState("");
+  const ref = useRef(null);
+  useEffect(()=>{ ref.current?.scrollIntoView({behavior:"smooth"}); }, [group?.messages?.length]);
+  if(!group) return null;
+  const send = () => { if(!input.trim()) return; sendGroupMsg(group.id,input.trim()); setInput(""); };
+
+  return (
+    <div style={{display:"flex",flexDirection:"column",height:"100vh",background:T.bg}}>
+      <div style={{display:"flex",alignItems:"center",gap:12,padding:"15px 24px",background:T.side,borderBottom:"1px solid "+T.bdr,flexShrink:0}}>
+        <button style={{background:"none",border:"none",color:T.a,cursor:"pointer",fontSize:14,fontFamily:"inherit",marginRight:4}} onClick={onBack}>← Back</button>
+        <div style={{width:36,height:36,borderRadius:10,background:"linear-gradient(135deg,"+T.a+"33,"+T.a2+"22)",border:"1px solid "+T.bdr,display:"flex",alignItems:"center",justifyContent:"center",fontSize:18}}>👥</div>
+        <div>
+          <div style={{color:"#e8f4fd",fontWeight:600,fontSize:14}}>{group.name}</div>
+          <div style={{color:"#2a4a5a",fontSize:11}}>{group.members.length} members</div>
+        </div>
+      </div>
+      <div style={{flex:1,overflow:"auto",padding:"20px 24px",display:"flex",flexDirection:"column",gap:10}}>
+        {group.messages.length===0 && <div style={{textAlign:"center",color:"#1a3a4a",padding:40,fontSize:13}}>No messages yet — kick things off! 🎉</div>}
+        {group.messages.map((m,i)=>{
+          const isMe=m.from===me.id;
+          const sender=users.find(u=>u.id===m.from);
+          return (
+            <div key={i} style={{display:"flex",gap:8,alignItems:"flex-end",justifyContent:isMe?"flex-end":"flex-start"}}>
+              {!isMe && <Av user={sender} size={28} />}
+              <div style={{maxWidth:"68%"}}>
+                {!isMe && <div style={{color:T.a,fontSize:11,marginBottom:3,paddingLeft:4}}>{sender?.name.split(" ")[0]}</div>}
+                <div style={{padding:"10px 14px",borderRadius:16,fontSize:14,lineHeight:1.5,wordBreak:"break-word",...(isMe?{background:"linear-gradient(135deg,"+T.a+","+T.a2+")",color:"#fff",borderBottomRightRadius:4}:{background:T.card,color:"#d8e8f8",border:"1px solid "+T.bdr,borderBottomLeftRadius:4})}}>{m.text}</div>
+                <div style={{color:"#1a2a3a",fontSize:10,marginTop:3,paddingInline:4,textAlign:isMe?"right":"left"}}>{fmtTime(m.ts)}</div>
+              </div>
+            </div>
+          );
+        })}
+        <div ref={ref}/>
+      </div>
+      <div style={{display:"flex",gap:8,padding:"14px 24px",background:T.side,borderTop:"1px solid "+T.bdr,flexShrink:0}}>
+        <input style={{flex:1,background:T.card,border:"1px solid "+T.bdr,borderRadius:22,color:"#e8f4fd",padding:"10px 16px",fontSize:14,fontFamily:"inherit"}} placeholder="Message the group…" value={input} onChange={e=>setInput(e.target.value)} onKeyDown={e=>e.key==="Enter"&&send()} />
+        <button className="send-btn" style={{width:40,height:40,borderRadius:"50%",background:"linear-gradient(135deg,"+T.a+","+T.a2+")",border:"none",color:"#fff",fontSize:18,cursor:"pointer",flexShrink:0}} onClick={send}>↑</button>
+      </div>
+    </div>
+  );
+}
+
+// ─── Polls Tab ────────────────────────────────────────────────────────────────
+function PollsTab({me,users,polls,castVote,addReaction,createPoll,T}) {
+  const [show,setShow] = useState(false);
+  const [q,   setQ]    = useState("");
+  const [opts,setOpts] = useState(["","","",""]);
+  const submit = () => {
+    const v=opts.filter(o=>o.trim());
+    if(!q.trim()||v.length<2) return;
+    createPoll(q.trim(),v); setQ(""); setOpts(["","","",""]); setShow(false);
+  };
+  return (
+    <div className="tab-content" style={pg}>
+      <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",marginBottom:22}}>
+        <div><h1 style={ttl}>Polls</h1><p style={sub}>Vote on what matters</p></div>
+        <button style={{padding:"10px 18px",background:"linear-gradient(135deg,"+T.a+","+T.a2+")",border:"none",borderRadius:10,color:"#fff",fontWeight:700,fontFamily:"inherit",fontSize:13,cursor:"pointer"}} onClick={()=>setShow(v=>!v)}>{show?"✕ Cancel":"+ New Poll"}</button>
+      </div>
+      {show && (
+        <div style={{background:T.card,border:"1px solid "+T.a+"44",borderRadius:16,padding:20,marginBottom:20}}>
+          <h3 style={{color:"#e8f4fd",marginBottom:12,fontSize:15}}>New Poll</h3>
+          <input style={{...inp,background:T.bg,borderColor:T.bdr}} placeholder="Ask a question…" value={q} onChange={e=>setQ(e.target.value)} />
+          {opts.map((o,i)=>(
+            <input key={i} style={{...inp,background:T.bg,borderColor:T.bdr,marginTop:6}} placeholder={"Option "+(i+1)+(i<2?" (required)":"")} value={o} onChange={e=>{const n=[...opts];n[i]=e.target.value;setOpts(n);}} />
+          ))}
+          <button style={{width:"100%",padding:"12px 0",background:"linear-gradient(135deg,"+T.a+","+T.a2+")",border:"none",borderRadius:10,color:"#fff",fontWeight:700,fontFamily:"inherit",fontSize:15,cursor:"pointer",marginTop:12}} onClick={submit}>Post Poll →</button>
+        </div>
+      )}
+      {polls.length===0 ? <Empty icon="🗳️" text="No polls yet. Create the first one!" />
+        : polls.map(p=><PollCard key={p.id} poll={p} me={me} users={users} castVote={castVote} addReaction={addReaction} T={T}/>)}
+    </div>
+  );
+}
+
+// ─── Poll Card ────────────────────────────────────────────────────────────────
+function PollCard({poll,me,users,castVote,addReaction,T}) {
+  const author   = users.find(u=>u.id===poll.authorId);
+  const myVote   = poll.votes[me.id];
+  const hasVoted = myVote !== undefined;
+  const total    = Object.values(poll.votes).length;
+  const cntFor   = (i) => Object.values(poll.votes).filter(v=>v===i).length;
+  const rx       = poll.reactions||{};
+
+  return (
+    <div className="poll-card" style={{background:T.card,border:"1px solid "+T.bdr,borderRadius:16,padding:18,marginBottom:14}}>
+      <div style={{display:"flex",alignItems:"center",gap:10,marginBottom:12}}>
+        <Av user={author} size={32} />
+        <div style={{display:"flex",alignItems:"center",gap:6}}>
+          <span style={{color:"#e8f4fd",fontWeight:600,fontSize:13}}>{author?.name||"Unknown"}</span>
+          {isOwner(author) && <span style={{fontSize:12}} title="Site Owner">👑</span>}
+          <span style={{color:"#1a3a4a",fontSize:12}}>· {fmtTime(poll.ts)}</span>
+        </div>
+      </div>
+      <p style={{color:"#c8d8e8",fontSize:15,fontWeight:600,marginBottom:14,lineHeight:1.45}}>{poll.question}</p>
+      <div style={{display:"flex",flexDirection:"column",gap:7}}>
+        {poll.options.map((opt,i)=>{
+          const pct=total>0?Math.round((cntFor(i)/total)*100):0;
+          const chosen=myVote===i;
+          return (
+            <button key={i} className="poll-opt" style={{position:"relative",overflow:"hidden",padding:"10px 14px",borderRadius:10,border:"1px solid "+(chosen?T.a:T.bdr),background:"transparent",cursor:"pointer",textAlign:"left",display:"flex",justifyContent:"space-between",alignItems:"center"}} onClick={()=>!hasVoted&&castVote(poll.id,i)}>
+              <div style={{position:"absolute",top:0,left:0,bottom:0,width:hasVoted?pct+"%":"0%",transition:"width .6s cubic-bezier(.4,0,.2,1)",borderRadius:10,background:chosen?T.a+"33":"rgba(255,255,255,.05)"}}/>
+              <span style={{position:"relative",color:"#c8d8e8",fontSize:13,zIndex:1}}>{opt}</span>
+              {hasVoted && <span style={{position:"relative",color:T.a,fontSize:12,fontWeight:700,zIndex:1}}>{pct}%</span>}
+            </button>
+          );
+        })}
+      </div>
+      {/* Reactions */}
+      <div style={{display:"flex",gap:5,flexWrap:"wrap",marginTop:10,paddingTop:10,borderTop:"1px solid rgba(255,255,255,.05)"}}>
+        {REACTIONS.map(e=>{
+          const cnt=(rx[e]||[]).length;
+          const on=(rx[e]||[]).includes(me.id);
+          return (
+            <button key={e} className="rx-btn" style={{padding:"4px 8px",borderRadius:20,border:"1px solid "+(on?T.a:T.bdr),background:on?T.a+"33":"transparent",cursor:"pointer",fontSize:14,display:"flex",alignItems:"center",fontFamily:"inherit"}} onClick={()=>addReaction(poll.id,e)}>
+              {e}{cnt>0&&<span style={{marginLeft:3,fontSize:11,color:on?T.a:"#4a6a7a"}}>{cnt}</span>}
+            </button>
+          );
+        })}
+      </div>
+      <div style={{marginTop:8,color:"#1a3a4a",fontSize:11}}>{total} vote{total!==1?"s":""} · {hasVoted?"✓ Voted":"Tap to vote"}</div>
+    </div>
+  );
+}
+
+// ─── Discover ─────────────────────────────────────────────────────────────────
+function Discover({me,users,friends,reqs,allReqs,blocked,sendFriendReq,acceptReq,declineReq,blockUser,unblockUser,reportUser,T}) {
+  const others = users.filter(u=>u.id!==me.id);
+  const sent   = new Set(Object.entries(allReqs||{}).filter(([,l])=>l.includes(me.id)).map(([id])=>Number(id)));
+  const [menu, setMenu] = useState(null);
+
+  return (
+    <div className="tab-content" style={pg}>
+      {reqs.length>0 && <>
+        <h2 style={ttl}>Friend Requests</h2>
+        <p style={{...sub,marginBottom:16}}>{reqs.length} pending</p>
+        {reqs.map(fid=>{
+          const who=users.find(u=>u.id===fid); if(!who) return null;
+          return (
+            <div key={fid} style={{display:"flex",alignItems:"center",gap:12,padding:"13px 16px",background:T.card,border:"1px solid "+T.bdr,borderRadius:14,marginBottom:8}}>
+              <Av user={who} size={48} />
+              <div style={{flex:1}}>
+                <div style={{display:"flex",alignItems:"center",gap:8}}>
+                  <span style={{color:"#e8f4fd",fontWeight:600,fontSize:14}}>{who.name}</span>
+                  {who.grade && <span style={{background:T.a+"22",color:T.a,border:"1px solid "+T.a+"44",fontSize:11,fontWeight:700,padding:"3px 8px",borderRadius:20}}>{who.grade}</span>}
+                </div>
+                <div style={{color:"#2a4a5a",fontSize:12,marginTop:2}}>{who.bio}</div>
+              </div>
+              <button style={{padding:"7px 13px",border:"none",borderRadius:8,background:"#06D6A0",color:"#fff",fontSize:12,fontFamily:"inherit",cursor:"pointer",fontWeight:600}} onClick={()=>acceptReq(fid)}>✓ Accept</button>
+              <button style={{padding:"7px 13px",border:"1px solid "+T.bdr,borderRadius:8,background:"transparent",color:"#fff",fontSize:12,fontFamily:"inherit",cursor:"pointer",marginLeft:6}} onClick={()=>declineReq(fid)}>✕</button>
+            </div>
+          );
+        })}
+        <div style={{height:24}}/>
+      </>}
+
+      <h1 style={ttl}>Discover Students</h1>
+      <p style={{...sub,marginBottom:20}}>Find and connect with classmates</p>
+
+      {others.length===0 ? <Empty icon="🔍" text="No other students yet!" /> : others.map(u=>{
+        const isFriend=friends.includes(u.id);
+        const hasSent=sent.has(u.id);
+        const isBlocked=blocked.includes(u.id);
+        return (
+          <div key={u.id} style={{display:"flex",alignItems:"center",gap:12,padding:"13px 16px",background:T.card,border:"1px solid "+T.bdr,borderRadius:14,marginBottom:8,opacity:isBlocked?.5:1}}>
+            <Av user={u} size={48} />
+            <div style={{flex:1}}>
+              <div style={{display:"flex",alignItems:"center",gap:8}}>
+                <span style={{color:"#e8f4fd",fontWeight:600,fontSize:14}}>{u.name}</span>
+                {isOwner(u) && <span style={{background:"linear-gradient(135deg,#FFD16633,#FFA55222)",border:"1px solid #FFD16655",borderRadius:20,padding:"2px 8px",fontSize:11,fontWeight:700,color:"#FFD166"}}>👑 Owner</span>}
+                {u.grade && <span style={{background:T.a+"22",color:T.a,border:"1px solid "+T.a+"44",fontSize:11,fontWeight:700,padding:"3px 8px",borderRadius:20}}>{u.grade}</span>}
+              </div>
+              <div style={{color:"#2a4a5a",fontSize:12,marginTop:2}}>{u.bio}</div>
+              <div style={{color:"#1a2a3a",fontSize:11,marginTop:2}}>{u.email}</div>
+            </div>
+            <div style={{display:"flex",gap:6,alignItems:"center"}}>
+              {isBlocked
+                ? <button style={{padding:"7px 13px",border:"none",borderRadius:8,background:"#2a3a4a",color:"#fff",fontSize:11,fontFamily:"inherit",cursor:"pointer"}} onClick={()=>unblockUser(u.id)}>Unblock</button>
+                : isFriend ? <span style={{color:T.a2,background:T.a2+"11",fontSize:12,fontWeight:600,padding:"6px 12px",borderRadius:8}}>✓ Friends</span>
+                : hasSent  ? <span style={{color:"#FFA552",background:"#FFA55211",fontSize:12,fontWeight:600,padding:"6px 12px",borderRadius:8}}>Pending…</span>
+                :             <button style={{padding:"7px 13px",border:"none",borderRadius:8,background:T.a,color:"#fff",fontSize:12,fontFamily:"inherit",cursor:"pointer",fontWeight:600}} onClick={()=>sendFriendReq(u.id)}>+ Add</button>
+              }
+              {!isBlocked && (
+                <div style={{position:"relative"}}>
+                  <button style={{background:"none",border:"none",fontSize:18,cursor:"pointer",color:"#3a5a6a",padding:"2px 6px"}} onClick={()=>setMenu(menu===u.id?null:u.id)}>⋯</button>
+                  {menu===u.id && (
+                    <div className="dropdown" style={{position:"absolute",top:"calc(100% + 4px)",right:0,background:T.card,border:"1px solid "+T.bdr,borderRadius:10,padding:4,zIndex:200,minWidth:140,boxShadow:"0 12px 40px rgba(0,0,0,.6)"}}>
+                      <button style={{display:"block",width:"100%",padding:"8px 12px",border:"none",background:"transparent",color:"#b8c8d8",fontSize:13,fontFamily:"inherit",cursor:"pointer",textAlign:"left",borderRadius:7}} onClick={()=>{reportUser(u.id);setMenu(null);}}>🚨 Report</button>
+                      <button style={{display:"block",width:"100%",padding:"8px 12px",border:"none",background:"transparent",color:"#FF6B6B",fontSize:13,fontFamily:"inherit",cursor:"pointer",textAlign:"left",borderRadius:7}} onClick={()=>{blockUser(u.id);setMenu(null);}}>🚫 Block</button>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+// ─── Profile ──────────────────────────────────────────────────────────────────
+function Profile({me,users,friends,polls,updateProfile,T}) {
+  const [editing, setEditing] = useState(false);
+  const [bio,     setBio]     = useState(me.bio);
+  const myPolls = useMemo(() => polls.filter(p=>p.authorId===me.id), [polls, me.id]);
+
+  // Keep bio input in sync if me.bio changes externally
+  useEffect(() => { if(!editing) setBio(me.bio); }, [me.bio, editing]);
+
+  const save = () => { updateProfile({bio: bio.trim()||"FT Student"}); setEditing(false); };
+
+  return (
+    <div className="tab-content" style={pg}>
+      {/* Card */}
+      <div style={{background:T.card,border:"1px solid "+T.bdr,borderRadius:20,overflow:"hidden",marginBottom:16}}>
+        <div style={{height:78,background:"linear-gradient(135deg,"+T.a+","+T.a2+")"}}/>
+        <div style={{padding:"0 20px",marginTop:-40}}><Av user={me} size={80} /></div>
+        <div style={{padding:"10px 20px 16px"}}>
+          <div style={{display:"flex",alignItems:"center",gap:10,flexWrap:"wrap"}}>
+            <h2 style={{color:"#e8f4fd",fontSize:20,fontWeight:700}}>{me.name}</h2>
+            {isOwner(me) && (
+              <span style={{display:"flex",alignItems:"center",gap:4,background:"linear-gradient(135deg,#FFD16633,#FFA55222)",border:"1px solid #FFD16655",borderRadius:20,padding:"4px 10px",fontSize:12,fontWeight:700,color:"#FFD166"}}>
+                👑 Owner
+              </span>
+            )}
+            {me.grade && <span style={{background:T.a+"22",color:T.a,border:"1px solid "+T.a+"44",fontSize:13,fontWeight:700,padding:"4px 12px",borderRadius:20}}>{me.grade}</span>}
+          </div>
+          {editing
+            ? <div style={{display:"flex",gap:8,marginTop:8}}>
+                <input style={{...inp,marginBottom:0,flex:1,background:T.bg,borderColor:T.bdr}} value={bio} onChange={e=>setBio(e.target.value)}/>
+                <button style={{padding:"7px 13px",border:"none",borderRadius:8,background:"#06D6A0",color:"#fff",fontFamily:"inherit",cursor:"pointer",fontSize:12,fontWeight:600}} onClick={save}>Save</button>
+              </div>
+            : <p style={{color:"#2a4a5a",fontSize:13,marginTop:4}}>{me.bio}</p>
+          }
+          <p style={{color:"#1a2a3a",fontSize:12,marginTop:4}}>{me.email}</p>
+          {!editing && <button style={{padding:"7px 13px",border:"1px solid "+T.bdr,borderRadius:8,background:T.card,color:"#b8c8d8",fontFamily:"inherit",fontSize:12,cursor:"pointer",marginTop:10}} onClick={()=>setEditing(true)}>Edit Bio</button>}
+        </div>
+        <div style={{display:"flex",borderTop:"1px solid "+T.bdr,padding:"14px 0"}}>
+          <div style={{flex:1,display:"flex",flexDirection:"column",alignItems:"center",gap:2}}>
+            <span style={{color:"#e8f4fd",fontWeight:700,fontSize:20}}>{friends.length}</span>
+            <span style={{color:"#1a3a4a",fontSize:11}}>Friends</span>
+          </div>
+          <div style={{width:1,background:T.bdr}}/>
+          <div style={{flex:1,display:"flex",flexDirection:"column",alignItems:"center",gap:2}}>
+            <span style={{color:"#e8f4fd",fontWeight:700,fontSize:20}}>{myPolls.length}</span>
+            <span style={{color:"#1a3a4a",fontSize:11}}>Polls</span>
+          </div>
+        </div>
+      </div>
+
+      {/* Theme picker */}
+      <div style={{background:T.card,border:"1px solid "+T.bdr,borderRadius:16,padding:18,marginBottom:16}}>
+        <h3 style={{color:"#e8f4fd",fontSize:15,marginBottom:14}}>🎨 Profile Theme</h3>
+        <div style={{display:"flex",gap:10,flexWrap:"wrap"}}>
+          {Object.entries(THEMES).map(([key,th])=>(
+            <button key={key} className="theme-btn" style={{width:80,height:44,borderRadius:12,border:"none",cursor:"pointer",background:"linear-gradient(135deg,"+th.a+","+th.a2+")",outline:me.theme===key?"3px solid #fff":"3px solid transparent",outlineOffset:2,display:"flex",alignItems:"center",justifyContent:"center"}} onClick={()=>updateProfile({theme:key})} title={th.name}>
+              <span style={{fontSize:11,color:"#fff",fontWeight:700,textShadow:"0 1px 3px rgba(0,0,0,.6)"}}>{th.name}</span>
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {myPolls.length>0 && <>
+        <h3 style={{...ttl,fontSize:16,marginBottom:12}}>Your Polls</h3>
+        {myPolls.map(p=>(
+          <div key={p.id} style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"12px 14px",background:T.card,border:"1px solid "+T.bdr,borderRadius:10,marginBottom:8}}>
+            <span style={{color:"#b8c8d8",fontSize:13,flex:1,marginRight:12}}>{p.question}</span>
+            <span style={{color:"#1a3a4a",fontSize:12,whiteSpace:"nowrap"}}>{Object.values(p.votes).length} votes</span>
+          </div>
+        ))}
+      </>}
+    </div>
+  );
+}
+
+// ─── Study Bot ────────────────────────────────────────────────────────────────
+function StudyBot({me,T}) {
+  const [msgs,    setMsgs]    = useState([{role:"ai",  text:"Hi "+me.name.split(" ")[0]+"! 👋 I'm your FT Study AI. Ask me anything — math, science, history, English and more!",ts:Date.now()}]);
+  const [input,   setInput]   = useState("");
+  const [loading, setLoading] = useState(false);
+  const [subject, setSubject] = useState("");
+  const [showSub, setShowSub] = useState(false);
+  const hist = useRef([]);
+  const ref  = useRef(null);
+  useEffect(()=>{ ref.current?.scrollIntoView({behavior:"smooth"}); },[msgs.length]);
+
+  const send = async (txt) => {
+    const q=(txt||input).trim(); if(!q||loading) return;
+    setInput("");
+    setMsgs(m=>[...m,{role:"user",text:q,ts:Date.now()}]);
+    setLoading(true);
+    const h=[...hist.current,{role:"user",content:q}];
+    hist.current=h;
+    try {
+      const res = await fetch("https://api.anthropic.com/v1/messages",{
+        method:"POST",headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({model:"claude-sonnet-4-20250514",max_tokens:1000,
+          system:"You are FT Connect's Study AI — a brilliant, encouraging academic tutor for grades 7–12. Be warm, patient, explain clearly with examples and step-by-step working. Use emojis sparingly. "+( subject?"Focus on "+subject+". ":"")+"Student: "+me.name+", Grade: "+(me.grade||"unknown")+".",
+          messages:h})
+      });
+      const data = await res.json();
+      const reply = (data.content||[]).map(c=>c.text||"").join("")||"Sorry, try again!";
+      hist.current=[...h,{role:"assistant",content:reply}];
+      setMsgs(m=>[...m,{role:"ai",text:reply,ts:Date.now()}]);
+    } catch(e) {
+      setMsgs(m=>[...m,{role:"ai",text:"⚠️ Couldn't reach the AI. Check your connection and try again.",ts:Date.now()}]);
+    }
+    setLoading(false);
+  };
+
+  const renderAI = (text) => text.split("\n").map((line,i)=>{
+    const html = line
+      .replace(/\*\*(.*?)\*\*/g, (_,w)=>"<strong style='color:#e8f4fd'>"+w+"</strong>")
+      .replace(/`([^`]+)`/g,    (_,w)=>"<code style='background:#0a1420;padding:2px 6px;border-radius:4px;font-family:monospace;font-size:12px;color:#6ee7f7'>"+w+"</code>");
+    return <div key={i} style={{marginBottom:line?4:8,color:"#d8e8f8",lineHeight:1.6}} dangerouslySetInnerHTML={{__html:html||"&nbsp;"}}/>;
+  });
+
+  return (
+    <div style={{display:"flex",flexDirection:"column",height:"100vh",background:T.bg}}>
+      {/* Header */}
+      <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",padding:"14px 24px",background:T.side,borderBottom:"1px solid "+T.bdr,flexShrink:0}}>
+        <div style={{display:"flex",alignItems:"center",gap:12}}>
+          <div style={{width:42,height:42,borderRadius:12,background:"linear-gradient(135deg,"+T.a+"22,"+T.a2+"22)",border:"1px solid "+T.a+"44",display:"flex",alignItems:"center",justifyContent:"center",fontSize:22}}>🤖</div>
+          <div>
+            <div style={{color:"#e8f4fd",fontWeight:700,fontSize:15}}>FT Study AI</div>
+            <div style={{fontSize:11,marginTop:2,color:loading?T.a:"#2a6a4a"}}>{loading?"✦ Thinking…":"● Ready to help"}</div>
+          </div>
+        </div>
+        <div style={{display:"flex",gap:8,alignItems:"center"}}>
+          <div style={{position:"relative"}}>
+            <button style={{padding:"6px 12px",borderRadius:8,border:"1px solid "+T.bdr,background:"transparent",color:T.a,fontSize:12,fontFamily:"inherit",cursor:"pointer",fontWeight:600}} onClick={()=>setShowSub(v=>!v)}>{subject||"All Subjects"} ▾</button>
+            {showSub && (
+              <div style={{position:"absolute",top:"calc(100% + 6px)",right:0,background:T.card,border:"1px solid "+T.bdr,borderRadius:12,padding:6,zIndex:100,minWidth:160,boxShadow:"0 12px 40px rgba(0,0,0,.6)"}}>
+                <button style={{display:"block",width:"100%",padding:"8px 12px",border:"none",background:"transparent",color:"#b8c8d8",fontSize:13,fontFamily:"inherit",cursor:"pointer",textAlign:"left",borderRadius:8}} onClick={()=>{setSubject("");setShowSub(false);}}>All Subjects</button>
+                {SUBJECTS.map(s=>(
+                  <button key={s} style={{display:"block",width:"100%",padding:"8px 12px",border:"none",background:subject===s?T.bg:"transparent",color:subject===s?T.a:"#b8c8d8",fontSize:13,fontFamily:"inherit",cursor:"pointer",textAlign:"left",borderRadius:8}} onClick={()=>{setSubject(s);setShowSub(false);}}>{s}</button>
+                ))}
+              </div>
+            )}
+          </div>
+          <button style={{padding:"6px 12px",borderRadius:8,border:"1px solid "+T.bdr,background:"transparent",color:"#3a5a6a",fontSize:12,fontFamily:"inherit",cursor:"pointer"}} onClick={()=>{hist.current=[];setMsgs([{role:"ai",text:"Fresh start! 📚 What would you like to study?",ts:Date.now()}]);}}>↺ Clear</button>
+        </div>
+      </div>
+
+      {/* Messages */}
+      <div style={{flex:1,overflow:"auto",padding:"20px 24px",display:"flex",flexDirection:"column",gap:14}}>
+        {msgs.map((m,i)=>(
+          <div key={i} style={{display:"flex",gap:10,alignItems:"flex-start",justifyContent:m.role==="user"?"flex-end":"flex-start"}}>
+            {m.role==="ai" && <div style={{width:30,height:30,borderRadius:10,background:"linear-gradient(135deg,"+T.a+"22,"+T.a2+"22)",border:"1px solid "+T.a+"33",display:"flex",alignItems:"center",justifyContent:"center",fontSize:16,flexShrink:0}}>🤖</div>}
+            <div style={{maxWidth:"78%"}}>
+              <div style={{padding:"12px 16px",borderRadius:16,fontSize:14,wordBreak:"break-word",...(m.role==="user"?{background:"linear-gradient(135deg,"+T.a+","+T.a2+")",color:"#fff",borderBottomRightRadius:4}:{background:T.card,border:"1px solid "+T.bdr,borderTopLeftRadius:4})}}>
+                {m.role==="ai"?renderAI(m.text):m.text}
+              </div>
+              <div style={{color:"#1a2a3a",fontSize:10,marginTop:3,paddingInline:4,textAlign:m.role==="user"?"right":"left"}}>{fmtTime(m.ts)}</div>
+            </div>
+          </div>
+        ))}
+        {loading && (
+          <div style={{display:"flex",gap:10,alignItems:"flex-start"}}>
+            <div style={{width:30,height:30,borderRadius:10,background:"linear-gradient(135deg,"+T.a+"22,"+T.a2+"22)",border:"1px solid "+T.a+"33",display:"flex",alignItems:"center",justifyContent:"center",fontSize:16,flexShrink:0}}>🤖</div>
+            <div style={{padding:"14px 18px",borderRadius:16,background:T.card,border:"1px solid "+T.bdr,display:"flex",gap:5,alignItems:"center"}}>
+              <span style={{fontSize:10,color:T.a,animation:"blink1 1.2s infinite"}}>●</span>
+              <span style={{fontSize:10,color:T.a,animation:"blink2 1.2s infinite"}}>●</span>
+              <span style={{fontSize:10,color:T.a,animation:"blink3 1.2s infinite"}}>●</span>
+            </div>
+          </div>
+        )}
+        <div ref={ref}/>
+      </div>
+
+      {/* Quick prompts */}
+      <div style={{display:"flex",gap:8,padding:"10px 24px",flexWrap:"wrap",borderTop:"1px solid rgba(255,255,255,.04)"}}>
+        {QUICK_P.slice(0,4).map(p=>(
+          <button key={p} style={{padding:"6px 12px",borderRadius:20,border:"1px solid "+T.bdr,background:T.card,color:"#4a7a8a",fontSize:12,fontFamily:"inherit",cursor:"pointer",whiteSpace:"nowrap"}} onClick={()=>send(p)}>{p}</button>
+        ))}
+      </div>
+
+      {/* Input */}
+      <div style={{display:"flex",gap:8,padding:"14px 24px",background:T.side,borderTop:"1px solid "+T.bdr,flexShrink:0}}>
+        <input style={{flex:1,background:T.card,border:"1px solid "+T.bdr,borderRadius:22,color:"#e8f4fd",padding:"10px 16px",fontSize:14,fontFamily:"inherit"}} placeholder="Ask me anything — math, science, history…" value={input} onChange={e=>setInput(e.target.value)} onKeyDown={e=>e.key==="Enter"&&!e.shiftKey&&send()} disabled={loading}/>
+        <button className="send-btn" style={{width:40,height:40,borderRadius:"50%",background:"linear-gradient(135deg,"+T.a+","+T.a2+")",border:"none",color:"#fff",fontSize:18,cursor:"pointer",flexShrink:0,opacity:loading?.5:1}} onClick={()=>send()} disabled={loading}>↑</button>
+      </div>
+      <style>{`@keyframes blink1{0%,100%{opacity:.2}20%{opacity:1}}@keyframes blink2{0%,100%{opacity:.2}40%{opacity:1}}@keyframes blink3{0%,100%{opacity:.2}60%{opacity:1}}`}</style>
+    </div>
+  );
+}
+
+// ─── Terms & Conditions ───────────────────────────────────────────────────────
+const TERMS_TEXT = [
+  { n:"1. Use of the App",       body:"FT Connect is a social platform where users can connect and share written content. You agree to use the app responsibly and follow all applicable laws." },
+  { n:"2. User Accounts",        body:"You are responsible for keeping your account information secure and for any activity that happens under your account." },
+  { n:"3. Content",              body:"Users may post written content on FT Connect. You are responsible for what you post. By posting content, you allow FT Connect to display and share that content within the platform." },
+  { n:"4. Prohibited Behavior",  body:"Users may not harass others, post illegal or harmful content, impersonate others, or attempt to disrupt or damage the platform." },
+  { n:"5. Account Removal",      body:"FT Connect may remove content or suspend accounts that violate these terms." },
+  { n:"6. Changes to Terms",     body:"FT Connect may update these terms at any time. Continued use of the platform means you accept the updated terms." },
+  { n:"7. Liability",            body:"FT Connect is not responsible for content posted by users or interactions between users on the platform." },
+];
+
+function TermsBox({agreed, setAgreed}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div style={{marginBottom:12}}>
+      {/* Expandable terms panel */}
+      <button
+        style={{display:"flex",alignItems:"center",justifyContent:"space-between",width:"100%",padding:"10px 14px",background:"#091422",border:"1px solid #1a2e42",borderRadius:open?"10px 10px 0 0":"10px",color:"#6ee7f7",fontFamily:"inherit",fontSize:13,cursor:"pointer",fontWeight:600}}
+        onClick={()=>setOpen(v=>!v)}>
+        <span>📋 Terms &amp; Conditions</span>
+        <span style={{fontSize:11,color:"#3a5a6a",transition:"transform .2s",transform:open?"rotate(180deg)":"rotate(0deg)"}}>▼</span>
+      </button>
+
+      {open && (
+        <div style={{background:"#060d18",border:"1px solid #1a2e42",borderTop:"none",borderRadius:"0 0 10px 10px",padding:"14px 16px",maxHeight:260,overflowY:"auto"}}>
+          <p style={{color:"#6ee7f7",fontWeight:700,fontSize:14,marginBottom:12,textAlign:"center",letterSpacing:1}}>TERMS AND CONDITIONS — FT Connect</p>
+          <p style={{color:"#4a7a8a",fontSize:12,marginBottom:14,lineHeight:1.6}}>By using FT Connect, you agree to the following terms.</p>
+          {TERMS_TEXT.map(({n,body})=>(
+            <div key={n} style={{marginBottom:12}}>
+              <p style={{color:"#c8d8e8",fontWeight:700,fontSize:12,marginBottom:4}}>{n}</p>
+              <p style={{color:"#4a6a7a",fontSize:12,lineHeight:1.7}}>{body}</p>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Checkbox row */}
+      <div style={{display:"flex",alignItems:"flex-start",gap:10,marginTop:10,padding:"10px 14px",background:"#091422",border:"1px solid "+(agreed?"#06D6A0":"#1a2e42"),borderRadius:10,cursor:"pointer"}} onClick={()=>setAgreed(v=>!v)}>
+        <div style={{width:20,height:20,borderRadius:6,border:"2px solid "+(agreed?"#06D6A0":"#2a4a5a"),background:agreed?"#06D6A0":"transparent",display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0,marginTop:1,transition:"all .2s"}}>
+          {agreed && <span style={{color:"#fff",fontSize:13,fontWeight:700,lineHeight:1}}>✓</span>}
+        </div>
+        <p style={{color:agreed?"#c8d8e8":"#4a6a7a",fontSize:12,lineHeight:1.6,userSelect:"none"}}>
+          I have read and agree to the <span style={{color:"#6ee7f7",textDecoration:"underline"}} onClick={e=>{e.stopPropagation();setOpen(true);}}>Terms &amp; Conditions</span> of FT Connect.
+        </p>
+      </div>
+      {!agreed && <p style={{color:"#FF6B6B",fontSize:11,marginTop:5,paddingLeft:2}}>You must agree to the terms to create an account.</p>}
+    </div>
+  );
+}
+
+
+function Av({user, size=40}) {
+  const c = uc(user?.id);
+  return (
+    <div style={{width:size,height:size,borderRadius:"50%",background:"linear-gradient(135deg,"+c+"cc,"+c+"55)",display:"flex",alignItems:"center",justifyContent:"center",fontSize:size*.36,fontWeight:700,color:"#fff",flexShrink:0,border:"2px solid "+c+"44"}}>
+      {ini(user?.name)}
+    </div>
+  );
+}
+
+function Empty({icon,text}) {
+  return <div style={{textAlign:"center",padding:"56px 20px"}}><div style={{fontSize:44,marginBottom:10}}>{icon}</div><p style={{color:"#3a5a6a",fontSize:14}}>{text}</p></div>;
+}
+
+function Toasts({notifs, accent}) {
+  return (
+    <div style={{position:"fixed",top:18,right:18,zIndex:9999,display:"flex",flexDirection:"column",gap:8,pointerEvents:"none"}}>
+      {notifs.map(n=>(
+        <div key={n.id} style={{padding:"10px 16px",borderRadius:10,border:"1px solid",color:"#d8e8f8",fontSize:13,maxWidth:300,animation:"notifIn .3s ease both",background:n.type==="error"?"#ff4d6d18":n.type==="success"?(accent||"#06D6A0")+"18":"#111f30",borderColor:n.type==="error"?"#ff4d6d55":n.type==="success"?(accent||"#06D6A0")+"55":"#1a2a3a"}}>
+          {n.msg}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function CSS() {
+  return (
+    <style>{`
+      @keyframes slideUp    {from{opacity:0;transform:translateY(24px)}to{opacity:1;transform:none}}
+      @keyframes fadeIn     {from{opacity:0;transform:translateY(8px)} to{opacity:1;transform:none}}
+      @keyframes notifIn    {from{opacity:0;transform:translateX(50px)}to{opacity:1;transform:none}}
+      @keyframes barFill    {from{width:0}to{width:100%}}
+      @keyframes shake      {0%,100%{transform:translateX(0)}20%,60%{transform:translateX(-7px)}40%,80%{transform:translateX(7px)}}
+      @keyframes popIn      {from{opacity:0;transform:scale(.93) translateY(-4px)}to{opacity:1;transform:scale(1) translateY(0)}}
+      @keyframes msgIn      {from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+      @keyframes blink1     {0%,100%{opacity:.2}20%{opacity:1}}
+      @keyframes blink2     {0%,100%{opacity:.2}40%{opacity:1}}
+      @keyframes blink3     {0%,100%{opacity:.2}60%{opacity:1}}
+
+      *, *::before, *::after { box-sizing:border-box; margin:0; padding:0; }
+      html { scroll-behavior:smooth; }
+      body { font-family:Georgia,serif; background:#070e1a; -webkit-font-smoothing:antialiased; text-rendering:optimizeLegibility; }
+
+      input, textarea {
+        transition: border-color .18s ease, box-shadow .18s ease;
+      }
+      input::placeholder, textarea::placeholder { color:#2a4a5a; }
+      input:focus, textarea:focus {
+        outline:none;
+        box-shadow: 0 0 0 3px rgba(17,138,178,.22) !important;
+      }
+
+      button {
+        transition: opacity .15s ease, transform .12s ease, background .2s ease, border-color .2s ease, color .2s ease;
+        -webkit-tap-highlight-color: transparent;
+        will-change: transform;
+      }
+      button:hover  { opacity:.87; }
+      button:active { transform:scale(.95) !important; opacity:1 !important; }
+
+      .nav-btn { transition: background .2s ease, color .2s ease, border-color .2s ease !important; }
+      .nav-btn:active { transform:none !important; }
+
+      .conv-item {
+        transition: transform .16s ease, box-shadow .16s ease, border-color .2s ease !important;
+      }
+      .conv-item:hover { transform:translateY(-1px); box-shadow:0 4px 20px rgba(0,0,0,.3); }
+      .conv-item:active { transform:translateY(0) scale(.99) !important; }
+
+      .poll-card {
+        transition: box-shadow .2s ease !important;
+      }
+      .poll-card:hover { box-shadow: 0 4px 28px rgba(0,0,0,.3); }
+
+      .poll-opt {
+        transition: border-color .18s ease, background .2s ease !important;
+      }
+
+      .rx-btn {
+        transition: transform .12s ease, background .15s ease, border-color .15s ease !important;
+      }
+      .rx-btn:hover  { transform:scale(1.14) !important; opacity:1 !important; }
+      .rx-btn:active { transform:scale(.92)  !important; }
+
+      .theme-btn {
+        transition: transform .15s ease, box-shadow .15s ease, outline .15s ease !important;
+      }
+      .theme-btn:hover { transform:scale(1.08) !important; box-shadow:0 4px 18px rgba(0,0,0,.45) !important; opacity:1 !important; }
+
+      .send-btn { transition: transform .12s ease, opacity .15s ease !important; }
+      .send-btn:hover  { transform:scale(1.05) !important; opacity:1 !important; }
+      .send-btn:active { transform:scale(.9)   !important; }
+
+      .bubble { animation: msgIn .2s ease both; }
+
+      .dropdown { animation: popIn .16s cubic-bezier(.34,1.56,.64,1) both; }
+
+      .tab-content { animation: fadeIn .22s ease both; }
+
+      ::-webkit-scrollbar       { width:4px; height:4px; }
+      ::-webkit-scrollbar-track { background:transparent; }
+      ::-webkit-scrollbar-thumb { background:#1a2a3a; border-radius:4px; transition:background .2s; }
+      ::-webkit-scrollbar-thumb:hover { background:#2a3a4a; }
+    `}</style>
+  );
+}
+
+// ─── Page layout helpers ──────────────────────────────────────────────────────
+const pg  = {padding:"28px 32px",maxWidth:660,width:"100%",margin:"0 auto",animation:"fadeIn .3s ease both"};
+const ttl = {color:"#e8f4fd",fontSize:21,fontWeight:700};
+const sub = {color:"#2a4a5a",fontSize:13,marginTop:4};

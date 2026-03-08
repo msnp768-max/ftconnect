@@ -1,0 +1,63 @@
+# ⚡ FT Connect
+
+The social platform for @ftstudent.org — polls, group chats, DMs, and an AI study tutor.
+
+---
+
+## 🚀 Deploy to Vercel in 5 minutes (free)
+
+### Step 1 — Create a GitHub account
+Go to https://github.com and sign up (free).
+
+### Step 2 — Upload this project to GitHub
+1. Click the **+** button → **New repository**
+2. Name it `ft-connect`, set it to **Public**, click **Create repository**
+3. Click **uploading an existing file**
+4. Drag and drop ALL the files from this folder into the upload area
+5. Click **Commit changes**
+
+### Step 3 — Deploy on Vercel
+1. Go to https://vercel.com and sign up with your GitHub account
+2. Click **Add New Project**
+3. Find and select your `ft-connect` repository
+4. Leave all settings as default — Vercel auto-detects React
+5. Click **Deploy**
+
+### Step 4 — Get your link!
+Vercel gives you a free link like:
+**https://ft-connect.vercel.app**
+
+You can share this link with anyone!
+
+---
+
+## 🌐 Optional: Custom Domain
+Want a URL like `ftconnect.org`?
+1. Buy a domain at https://namecheap.com (~$10/year)
+2. In Vercel → your project → **Settings** → **Domains**
+3. Add your domain and follow the instructions
+
+---
+
+## ⚙️ API Key Setup (for Study AI)
+The Study AI needs an Anthropic API key to work when hosted live.
+
+1. Go to https://console.anthropic.com and create an account
+2. Go to **API Keys** and create a new key
+3. In Vercel → your project → **Settings** → **Environment Variables**
+4. Add: `REACT_APP_ANTHROPIC_KEY` = your key
+5. Redeploy the project
+
+Then update line ~820 in `src/App.jsx`:
+```js
+// Change this line in the fetch call:
+headers: { "Content-Type": "application/json" },
+
+// To this:
+headers: { "Content-Type": "application/json", "x-api-key": process.env.REACT_APP_ANTHROPIC_KEY, "anthropic-version": "2023-06-01" },
+```
+
+---
+
+## 👑 Owner Account
+Sign up with **mprater@ftstudent.org** to get the Owner badge.
